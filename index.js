@@ -2,7 +2,7 @@
     "use strict";
 
     /*
-     * Name Hunter for Endcord (EXPERIMENTAL, v0.2.0)
+     * Name Hunter for Endcord (EXPERIMENTAL, v0.2.1)
      *
      * Suggests usernames and checks them against Discord using Discord's own
      * request module (your token is never read or sent by this plugin).
@@ -10,14 +10,15 @@
      * - Tap "Check" to check one name at a time (safe pace).
      * - Optional AUTO-RUN: checks names on a timer. Discord can see this and it
      *   can get the account limited or banned. Off by default, you must opt in.
-     * - "All combos" walks every 2, 3 or 4 character name in order and remembers
-     *   where you stopped.
+     * - "All combos" walks every 2, 3 or 4 character name, either in order
+     *   (aaa, aab, ...) or in random order (whf, 9gy, ...), visiting each name
+     *   once and remembering where you stopped.
      *
      * Open: slash command /name-hunter or Endcord > Plugins > Name Hunter > Settings
      */
 
     var NAME = "Name Hunter";
-    var VERSION = "0.2.0";
+    var VERSION = "0.2.1";
 
     var vd = vendetta;
     var metro = vd.metro;
@@ -181,12 +182,56 @@
     }
 
     function seqDone() {
+        if (seqOrder() === "random") return rndState(seqTotal()).k;
         var p = seqPos(), lens = seqLens(), base = CHARSETS[seqSet()].length, d = 0;
         for (var i = 0; i < p.li && i < lens.length; i++) d += Math.pow(base, lens[i]);
         return d + p.idx;
     }
 
+    function seqOrder() { return store("seqOrder", "ordered") === "random" ? "random" : "ordered"; }
+
+    function gcd(a, b) { while (b) { var t = a % b; a = b; b = t; } return a; }
+
+    // Random order without repeats and without storing the names:
+    // index = (a * k + c) mod total visits every index exactly once when gcd(a, total) = 1.
+    function rndState(total) {
+        var cfg = seqCfg();
+        var m = store("seqRnd", {});
+        var s = m && m[cfg];
+        if (!s || s.n !== total) {
+            var a = Math.floor(total / 3) + rnd(Math.max(1, Math.floor(total / 2)));
+            while (gcd(a, total) !== 1) a++;
+            s = { n: total, a: a, c: rnd(total), k: 0 };
+        }
+        return { cfg: cfg, n: s.n, a: s.a, c: s.c, k: s.k || 0 };
+    }
+
+    function rndSave(s) {
+        var m = store("seqRnd", {});
+        var copy = {};
+        Object.keys(m || {}).forEach(function (k) { copy[k] = m[k]; });
+        copy[s.cfg] = { n: s.n, a: s.a, c: s.c, k: s.k };
+        put("seqRnd", copy);
+    }
+
+    function nextSeqRandom() {
+        var total = seqTotal(), lens = seqLens(), chars = CHARSETS[seqSet()], base = chars.length;
+        var s = rndState(total);
+        for (var guard = 0; guard < 20000; guard++) {
+            if (s.k >= total) { rndSave(s); return ""; }
+            var g = (s.a * s.k + s.c) % total;
+            s.k++;
+            var li = 0;
+            while (li < lens.length - 1 && g >= Math.pow(base, lens[li])) { g -= Math.pow(base, lens[li]); li++; }
+            var name = nameAt(g, lens[li], chars);
+            if (valid(name)) { rndSave(s); return name; }
+        }
+        rndSave(s);
+        return "";
+    }
+
     function nextSeq() {
+        if (seqOrder() === "random") return nextSeqRandom();
         var p = seqPos(), lens = seqLens(), chars = CHARSETS[seqSet()];
         for (var guard = 0; guard < 20000; guard++) {
             if (p.li >= lens.length) { seqSave(p); return ""; }
@@ -202,6 +247,11 @@
 
     // Give the unused suggestion back when leaving "All combos"
     function seqUnget() {
+        if (seqOrder() === "random") {
+            var r = rndState(seqTotal());
+            if (r.k > 0) { r.k--; rndSave(r); }
+            return;
+        }
         var p = seqPos();
         if (p.idx > 0) { p.idx--; seqSave(p); }
     }
@@ -404,7 +454,7 @@
             NAME + " " + VERSION,
             "request module: " + (restApi() ? "found" : "NOT FOUND"),
             "checked this session: " + ST.checked,
-            "mode: " + ST.mode + " (" + seqCfg() + ")",
+            "mode: " + ST.mode + " (" + seqCfg() + ", " + seqOrder() + ")",
             "auto-run: " + (AUTO.on ? "running" : "off") + (AUTO.note ? " (" + AUTO.note + ")" : ""),
             "", "username modules:",
         ].concat(scanModules()).join("\n");
@@ -453,6 +503,13 @@
         if (ST.mode === "seq") { if (ST.current) seqUnget(); advance(); } else changed();
     }
 
+    function setSeqOrder(v) {
+        if (v === seqOrder()) return;
+        if (ST.mode === "seq" && ST.current) seqUnget();
+        put("seqOrder", v);
+        if (ST.mode === "seq") advance(); else changed();
+    }
+
     function setSeqSet(v) {
         put("seqSet", v);
         if (ST.mode === "seq") { if (ST.current) seqUnget(); advance(); } else changed();
@@ -464,6 +521,10 @@
         var left = Math.max(0, total - done);
         var gap = AUTO.on || autoAllowed() ? autoGap() : 15;
         return h(View, null,
+            h(Segments, {
+                options: [{ value: "ordered", label: "In order (aaa, aab)" }, { value: "random", label: "Random (whf, 9gy)" }],
+                value: seqOrder(), onChange: setSeqOrder,
+            }),
             h(Segments, {
                 options: [{ value: "az", label: "a-z" }, { value: "alnum", label: "a-z 0-9" }, { value: "full", label: "+ _ ." }],
                 value: seqSet(), onChange: setSeqSet,
@@ -483,9 +544,10 @@
             h(Btn, {
                 label: "Restart this set from the beginning", kind: "ghost", style: { marginTop: 10 },
                 onPress: function () {
-                    var m = store("seqPos", {}), copy = {};
+                    var key = seqOrder() === "random" ? "seqRnd" : "seqPos";
+                    var m = store(key, {}), copy = {};
                     Object.keys(m || {}).forEach(function (k) { if (k !== seqCfg()) copy[k] = m[k]; });
-                    put("seqPos", copy);
+                    put(key, copy);
                     if (ST.mode === "seq") advance(); else changed();
                 },
             }));
