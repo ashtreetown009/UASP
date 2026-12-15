@@ -2,23 +2,26 @@
     "use strict";
 
     /*
-     * Name Hunter for Endcord (EXPERIMENTAL, v0.2.1)
+     * UASP: User Availability Search Plugin for Endcord (EXPERIMENTAL, v0.3.0)
      *
-     * Suggests usernames and checks them against Discord using Discord's own
-     * request module (your token is never read or sent by this plugin).
+     * Searches usernames against Discord using Discord's own request module
+     * (your token is never read or sent by this plugin).
      *
-     * - Tap "Check" to check one name at a time (safe pace).
-     * - Optional AUTO-RUN: checks names on a timer. Discord can see this and it
-     *   can get the account limited or banned. Off by default, you must opt in.
-     * - "All combos" walks every 2, 3 or 4 character name, either in order
-     *   (aaa, aab, ...) or in random order (whf, 9gy, ...), visiting each name
-     *   once and remembering where you stopped.
+     * One search card with three modes:
+     *   In order  every name of the lengths you pick (aaa, aab, ...)
+     *   Random    the same names, each once, in random order (whf, 9gy, ...)
+     *   Words     a word list plus your own words
+     * Progress is saved, so you can stop and continue later.
      *
-     * Open: slash command /name-hunter or Endcord > Plugins > Name Hunter > Settings
+     * Tap "Check" to check one name. Optional AUTO-RUN checks on a timer, but
+     * Discord can see that and it can get the account limited or banned.
+     *
+     * Open: /us, /user-search, or Endcord > Plugins > UASP > Settings
      */
 
-    var NAME = "Name Hunter";
-    var VERSION = "0.2.1";
+    var NAME = "User Search";
+    var SHORT = "UASP";
+    var VERSION = "0.3.0";
 
     var vd = vendetta;
     var metro = vd.metro;
@@ -48,11 +51,9 @@
     var CAPS = [50, 200, 500, 1000];     // auto-run checks per run
 
     var MODES = [
-        { value: "l3", label: "3 letters" },
-        { value: "c3", label: "3 chars" },
+        { value: "order", label: "In order" },
+        { value: "random", label: "Random" },
         { value: "words", label: "Words" },
-        { value: "mine", label: "Mine" },
-        { value: "seq", label: "All combos" },
     ];
 
     var WORDS = ("void nova ashen hex ghoul grim moth lore vex onyx wraith noir haze fable rune omen ember dusk husk myth " +
@@ -68,7 +69,7 @@
         "satin silk lace thistle nettle hemlock nightshade belladonna foxglove lotus orchid iris lily poppy").split(" ");
 
     var ST = {
-        mode: "l3", current: "", busy: false, last: 0, blockedUntil: 0,
+        mode: "order", current: "", busy: false, last: 0, blockedUntil: 0,
         seen: {}, results: [], checked: 0,
     };
     var AUTO = { on: false, count: 0, errs: 0, timer: null, note: "" };
@@ -82,12 +83,6 @@
     function toast(t) { try { vd.ui.toasts.showToast(String(t)); } catch (e) { } }
     function errText(e) { return e && e.message ? String(e.message) : String(e); }
     function rnd(n) { return Math.floor(Math.random() * n); }
-
-    function randomFrom(chars, len) {
-        var out = "";
-        for (var i = 0; i < len; i++) out += chars.charAt(rnd(chars.length));
-        return out;
-    }
 
     function clean(w) { return String(w || "").toLowerCase().replace(/[^a-z0-9_.]/g, ""); }
     function valid(n) { return /^[a-z0-9_.]{2,32}$/.test(n) && n.indexOf("..") === -1; }
@@ -103,12 +98,27 @@
     function store(key, fallback) { try { var v = S[key]; return v === undefined ? fallback : v; } catch (e) { return fallback; } }
     function put(key, val) { try { S[key] = val; } catch (e) { } }
 
+    function isSeq(m) { return m === "order" || m === "random"; }
+
+    function savedMode() {
+        var m = store("mode", "order");
+        return MODES.some(function (x) { return x.value === m; }) ? m : "order";
+    }
+
     function customWords() {
         var raw = String(store("custom", ""));
         var seen = {}, out = [];
         raw.split(/[\s,;]+/).forEach(function (w) {
             var c = clean(w);
             if (valid(c) && !seen[c]) { seen[c] = 1; out.push(c); }
+        });
+        return out;
+    }
+
+    function allWords() {
+        var seen = {}, out = [];
+        customWords().concat(WORDS).forEach(function (w) {
+            if (valid(w) && !seen[w]) { seen[w] = 1; out.push(w); }
         });
         return out;
     }
@@ -140,7 +150,7 @@
     }
 
     // ================================================================
-    // "All combos": every name of 2, 3 or 4 characters, in order
+    // Name sets: every name of 2, 3 or 4 characters
     // ================================================================
 
     function seqSet() { var v = store("seqSet", "alnum"); return CHARSETS[v] ? v : "alnum"; }
@@ -153,6 +163,9 @@
     }
 
     function seqCfg() { return seqLens().join(",") + "|" + seqSet(); }
+
+    // In order and Random keep separate progress for each set
+    function seqOrder() { return ST.mode === "random" ? "random" : "ordered"; }
 
     function seqPos() {
         var cfg = seqCfg();
@@ -181,15 +194,6 @@
         return t;
     }
 
-    function seqDone() {
-        if (seqOrder() === "random") return rndState(seqTotal()).k;
-        var p = seqPos(), lens = seqLens(), base = CHARSETS[seqSet()].length, d = 0;
-        for (var i = 0; i < p.li && i < lens.length; i++) d += Math.pow(base, lens[i]);
-        return d + p.idx;
-    }
-
-    function seqOrder() { return store("seqOrder", "ordered") === "random" ? "random" : "ordered"; }
-
     function gcd(a, b) { while (b) { var t = a % b; a = b; b = t; } return a; }
 
     // Random order without repeats and without storing the names:
@@ -212,6 +216,13 @@
         Object.keys(m || {}).forEach(function (k) { copy[k] = m[k]; });
         copy[s.cfg] = { n: s.n, a: s.a, c: s.c, k: s.k };
         put("seqRnd", copy);
+    }
+
+    function seqDone() {
+        if (seqOrder() === "random") return rndState(seqTotal()).k;
+        var p = seqPos(), lens = seqLens(), base = CHARSETS[seqSet()].length, d = 0;
+        for (var i = 0; i < p.li && i < lens.length; i++) d += Math.pow(base, lens[i]);
+        return d + p.idx;
     }
 
     function nextSeqRandom() {
@@ -245,7 +256,7 @@
         return "";
     }
 
-    // Give the unused suggestion back when leaving "All combos"
+    // Give the unused suggestion back when changing the set or mode
     function seqUnget() {
         if (seqOrder() === "random") {
             var r = rndState(seqTotal());
@@ -261,19 +272,9 @@
     // ================================================================
 
     function candidateFor(mode) {
-        if (mode === "seq") return nextSeq();
-        if (mode === "mine") {
-            var mine = customWords();
-            for (var i = 0; i < mine.length; i++) if (!ST.seen[mine[i]]) return mine[i];
-            return "";
-        }
-        for (var t = 0; t < 80; t++) {
-            var c = mode === "l3" ? randomFrom(LETTERS, 3)
-                : mode === "c3" ? randomFrom(ALNUM, 3)
-                : WORDS[rnd(WORDS.length)];
-            if (!ST.seen[c]) return c;
-        }
-        return "";
+        if (isSeq(mode)) return nextSeq();
+        var pool = allWords().filter(function (w) { return !ST.seen[w]; });
+        return pool.length ? pool[rnd(pool.length)] : "";
     }
 
     function advance() {
@@ -283,8 +284,9 @@
 
     function setMode(m) {
         if (m === ST.mode) return;
-        if (ST.mode === "seq" && ST.current) seqUnget();
+        if (isSeq(ST.mode) && ST.current) seqUnget();
         ST.mode = m;
+        put("mode", m);
         advance();
     }
 
@@ -316,7 +318,7 @@
     function doCheck() {
         if (ST.busy) return Promise.resolve("skipped");
         var name = ST.current;
-        if (!name) { toast("Nothing to check. Pick a source first."); return Promise.resolve("none"); }
+        if (!name) { toast("Nothing to check. Change the search first."); return Promise.resolve("none"); }
         if (!valid(name)) { record(name, "invalid", "not a valid username"); advance(); return Promise.resolve("invalid"); }
 
         var now = Date.now();
@@ -391,13 +393,13 @@
     function autoStep() {
         if (!AUTO.on) return;
         if (AUTO.count >= autoCap()) { autoStop("reached the limit of " + autoCap() + " checks"); return; }
-        if (!ST.current) { autoStop("no names left in this source"); return; }
+        if (!ST.current) { autoStop("no names left in this search"); return; }
         AUTO.count++;
         changed();
         doCheck().then(function (o) {
             if (!AUTO.on) return;
             if (o === "limited" || o === "blocked") { autoStop("Discord rate limited this account"); return; }
-            if (o === "none") { autoStop("no names left in this source"); return; }
+            if (o === "none") { autoStop("no names left in this search"); return; }
             if (o === "error") { AUTO.errs++; if (AUTO.errs >= 3) { autoStop("3 errors in a row"); return; } }
             else if (o === "sent" || o === "invalid") AUTO.errs = 0;
             AUTO.timer = setTimeout(autoStep, autoGap() * 1000);
@@ -451,10 +453,10 @@
 
     function buildReport() {
         return [
-            NAME + " " + VERSION,
+            SHORT + " " + VERSION,
             "request module: " + (restApi() ? "found" : "NOT FOUND"),
             "checked this session: " + ST.checked,
-            "mode: " + ST.mode + " (" + seqCfg() + ", " + seqOrder() + ")",
+            "mode: " + ST.mode + (isSeq(ST.mode) ? " (" + seqCfg() + ")" : ""),
             "auto-run: " + (AUTO.on ? "running" : "off") + (AUTO.note ? " (" + AUTO.note + ")" : ""),
             "", "username modules:",
         ].concat(scanModules()).join("\n");
@@ -488,8 +490,8 @@
                 var on = o.value === p.value;
                 return h(Pressable, {
                     key: String(o.value), onPress: function () { p.onChange(o.value); },
-                    style: { flex: 1, paddingVertical: 8, borderRadius: 8, alignItems: "center", backgroundColor: on ? C.card2 : "transparent" },
-                }, h(Text, { style: { color: on ? C.text : C.muted, fontWeight: on ? "800" : "600", fontSize: 12 } }, o.label));
+                    style: { flex: 1, paddingVertical: 9, borderRadius: 8, alignItems: "center", backgroundColor: on ? C.card2 : "transparent" },
+                }, h(Text, { style: { color: on ? C.text : C.muted, fontWeight: on ? "800" : "600", fontSize: 13 } }, o.label));
             }));
     }
 
@@ -499,32 +501,32 @@
         var a = seqLens();
         var i = a.indexOf(l);
         if (i === -1) a.push(l); else if (a.length > 1) a.splice(i, 1);
+        if (isSeq(ST.mode) && ST.current) seqUnget();
         put("seqLens", a.sort());
-        if (ST.mode === "seq") { if (ST.current) seqUnget(); advance(); } else changed();
-    }
-
-    function setSeqOrder(v) {
-        if (v === seqOrder()) return;
-        if (ST.mode === "seq" && ST.current) seqUnget();
-        put("seqOrder", v);
-        if (ST.mode === "seq") advance(); else changed();
+        if (isSeq(ST.mode)) advance(); else changed();
     }
 
     function setSeqSet(v) {
+        if (isSeq(ST.mode) && ST.current) seqUnget();
         put("seqSet", v);
-        if (ST.mode === "seq") { if (ST.current) seqUnget(); advance(); } else changed();
+        if (isSeq(ST.mode)) advance(); else changed();
     }
 
-    function SeqCard() {
+    function restartSet() {
+        var key = seqOrder() === "random" ? "seqRnd" : "seqPos";
+        var m = store(key, {}), copy = {};
+        Object.keys(m || {}).forEach(function (k) { if (k !== seqCfg()) copy[k] = m[k]; });
+        put(key, copy);
+        ST.current = "";
+        advance();
+    }
+
+    function SetOptions() {
         var lens = seqLens();
         var total = seqTotal(), done = seqDone();
         var left = Math.max(0, total - done);
         var gap = AUTO.on || autoAllowed() ? autoGap() : 15;
         return h(View, null,
-            h(Segments, {
-                options: [{ value: "ordered", label: "In order (aaa, aab)" }, { value: "random", label: "Random (whf, 9gy)" }],
-                value: seqOrder(), onChange: setSeqOrder,
-            }),
             h(Segments, {
                 options: [{ value: "az", label: "a-z" }, { value: "alnum", label: "a-z 0-9" }, { value: "full", label: "+ _ ." }],
                 value: seqSet(), onChange: setSeqSet,
@@ -540,17 +542,23 @@
             h(Text, { style: { color: C.muted, fontSize: 12 } },
                 fmt(total) + " names in this set. Done: " + fmt(done) + ". Left: " + fmt(left) + "."),
             h(Text, { style: { color: C.faint, fontSize: 11, marginTop: 4 } },
+                (ST.mode === "random" ? "Random order, each name once. " : "") +
                 "At one check every " + gap + "s the rest would take about " + fmtDur(left * gap) + ". Almost all short names are already taken, so expect very few hits."),
-            h(Btn, {
-                label: "Restart this set from the beginning", kind: "ghost", style: { marginTop: 10 },
-                onPress: function () {
-                    var key = seqOrder() === "random" ? "seqRnd" : "seqPos";
-                    var m = store(key, {}), copy = {};
-                    Object.keys(m || {}).forEach(function (k) { if (k !== seqCfg()) copy[k] = m[k]; });
-                    put(key, copy);
-                    if (ST.mode === "seq") advance(); else changed();
-                },
-            }));
+            h(Btn, { label: "Restart this set from the beginning", kind: "ghost", style: { marginTop: 10 }, onPress: restartSet }));
+    }
+
+    function WordOptions() {
+        var mine = customWords().length;
+        return h(View, null,
+            h(TextInput, {
+                value: String(store("custom", "")),
+                onChangeText: function (v) { put("custom", v); ST.seen = {}; advance(); },
+                placeholder: "Add your own words, separated by spaces or commas",
+                placeholderTextColor: C.faint, autoCapitalize: "none", autoCorrect: false, multiline: true,
+                style: { color: C.text, backgroundColor: C.bg, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 9, minHeight: 70 },
+            }),
+            h(Text, { style: { color: C.faint, fontSize: 11, marginTop: 6 } },
+                allWords().length + " words (" + mine + " yours). Allowed: a-z, 0-9, _ and . (2 to 32 characters)."));
     }
 
     function AutoCard() {
@@ -583,32 +591,23 @@
         if (!ST.current && !AUTO.on) ST.current = candidateFor(ST.mode);
 
         return h(View, { style: { padding: 14 } },
-            h(View, { style: { backgroundColor: C.brand, borderRadius: 16, padding: 16, marginBottom: 12 } },
-                h(Text, { style: { color: "#fff", fontSize: 22, fontWeight: "900" } }, "Name Hunter"),
-                h(Text, { style: { color: "rgba(255,255,255,0.85)", marginTop: 4, fontSize: 13 } }, "Suggests names and checks them against Discord. Tap Check, or opt in to auto-run below.")),
-
-            h(Card, null,
-                h(Label, null, "Source"),
-                h(Segments, { options: MODES, value: ST.mode, onChange: setMode }),
-                ST.mode === "seq" ? h(SeqCard, null) : null,
-                ST.mode === "mine" ? h(View, null,
-                    h(TextInput, {
-                        value: String(store("custom", "")),
-                        onChangeText: function (v) { put("custom", v); ST.seen = {}; advance(); },
-                        placeholder: "Your words, separated by spaces or commas",
-                        placeholderTextColor: C.faint, autoCapitalize: "none", autoCorrect: false, multiline: true,
-                        style: { color: C.text, backgroundColor: C.bg, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 9, minHeight: 70 },
-                    }),
-                    h(Text, { style: { color: C.faint, fontSize: 11, marginTop: 6 } }, customWords().length + " usable names. Allowed: a-z, 0-9, _ and . (2 to 32 characters).")) : null),
+            h(View, { style: { backgroundColor: C.brand, borderRadius: 16, paddingHorizontal: 16, paddingVertical: 12, marginBottom: 12 } },
+                h(Text, { style: { color: "#fff", fontSize: 20, fontWeight: "900" } }, NAME),
+                h(Text, { style: { color: "rgba(255,255,255,0.85)", marginTop: 2, fontSize: 12 } }, "Search usernames on Discord. Tap Check, or opt in to auto-run.")),
 
             h(Card, null,
                 h(Label, null, "Next name"),
-                h(Text, { style: { color: C.text, fontSize: 34, fontWeight: "900", textAlign: "center", marginVertical: 10 } }, ST.current || "nothing left"),
+                h(Text, { style: { color: C.text, fontSize: 34, fontWeight: "900", textAlign: "center", marginVertical: 8 } }, ST.current || "nothing left"),
                 h(View, { style: { flexDirection: "row" } },
                     h(Btn, { label: ST.busy ? "Checking ..." : "Check", style: { flex: 2 }, disabled: ST.busy || !ST.current || AUTO.on, onPress: function () { doCheck(); } }),
                     h(Btn, { label: "Skip", kind: "ghost", style: { flex: 1, marginLeft: 8 }, disabled: AUTO.on, onPress: skip })),
                 h(Text, { style: { color: blocked ? C.red : C.faint, fontSize: 11, marginTop: 8, textAlign: "center" } },
                     blocked ? "Rate limited by Discord. Try again in a bit." : "Checked this session: " + ST.checked + ". Checks are at least " + (MIN_GAP_MS / 1000) + "s apart.")),
+
+            h(Card, null,
+                h(Label, null, "Search"),
+                h(Segments, { options: MODES, value: ST.mode, onChange: setMode }),
+                isSeq(ST.mode) ? h(SetOptions, null) : h(WordOptions, null)),
 
             h(AutoCard, null),
 
@@ -652,7 +651,7 @@
                     h(Btn, { label: "Copy report", kind: "ghost", style: { flex: 1 }, onPress: function () { try { common.clipboard.setString(buildReport()); toast("Report copied"); } catch (e) { toast("Copy failed"); } } }))),
 
             h(Text, { style: { color: C.faint, fontSize: 11, textAlign: "center", marginBottom: 12 } },
-                NAME + " " + VERSION + " (experimental). Availability can change by the time you try to claim a name."));
+                SHORT + " " + VERSION + " (experimental). Availability can change by the time you try to claim a name."));
     }
 
     function SettingsPage() {
@@ -678,17 +677,20 @@
 
     return {
         onLoad: function () {
-            try {
-                unpatches.push(vd.commands.registerCommand({
-                    name: "name-hunter", displayName: "name-hunter",
-                    description: "Suggest and check usernames",
-                    displayDescription: "Suggest and check usernames",
-                    options: [], applicationId: "-1", inputType: 1, type: 1,
-                    execute: function () { openMenu(); return null; },
-                }));
-            } catch (e) {
-                log.warn(NAME + ": slash command failed", e);
-            }
+            ["us", "user-search"].forEach(function (cmd) {
+                try {
+                    unpatches.push(vd.commands.registerCommand({
+                        name: cmd, displayName: cmd,
+                        description: "Search usernames on Discord",
+                        displayDescription: "Search usernames on Discord",
+                        options: [], applicationId: "-1", inputType: 1, type: 1,
+                        execute: function () { openMenu(); return null; },
+                    }));
+                } catch (e) {
+                    log.warn(SHORT + ": slash command /" + cmd + " failed", e);
+                }
+            });
+            ST.mode = savedMode();
             advance();
         },
 
