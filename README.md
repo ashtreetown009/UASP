@@ -11,7 +11,7 @@ Names that come back available are saved under **Found** and can be copied with 
 
 ## Install
 1. In Endcord open **Settings > Endcord > Plugins** and tap **+**.
-2. Paste `https://raw.githubusercontent.com/YOUR_GITHUB_NAME/YOUR_REPO/main/`
+2. Paste `https://github.com/ashtreetown009/UASP/blob/main/README.md`
 3. Enable the plugin and reload Endcord.
 4. Type `/name-hunter` in any chat, or open the plugin's Settings.
 
