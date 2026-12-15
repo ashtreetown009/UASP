@@ -3,7 +3,7 @@
   "description": "Suggests short or cool usernames (3 letters, 3 chars, word list, your own list, or every 2-4 character combo) and checks them against Discord. Tap Check, or opt in to auto-run. Experimental.",
   "authors": [
     {
-      "name": "YourName",
+      "name": "Azazel/ashtreetown",
       "id": "0"
     }
   ],
