@@ -1,22 +1,29 @@
-# Name Hunter (Endcord plugin, experimental)
+# UASP (User Availability Search Plugin) for Endcord, experimental
 
-Suggests usernames and checks whether they are free, one at a time, when you tap **Check**.
+Searches usernames on Discord and tells you which look free. Open it with `/us`, `/user-search`,
+or Endcord > Plugins > UASP > Settings.
 
-- **3 letters**: random three letter names (abc, qzx, ...)
-- **3 chars**: random three character names with letters and numbers
-- **Words**: a built in list of short, moody words
-- **My list**: paste your own words, separated by spaces or commas
+## Search modes
+- **In order**: every name of the lengths you pick (aaa, aab, ...)
+- **Random**: the same names, each once, in random order (whf, 9gy, ...)
+- **Words**: a built in word list plus your own words
 
-Names that come back available are saved under **Found** and can be copied with one tap.
+For In order and Random you choose the characters (a-z, a-z 0-9, or also _ and .) and the lengths (2, 3, 4).
+Progress is saved per set, so you can stop and continue later.
+
+Tap **Check** to check the name on screen. Names that come back available are saved under **Found**.
+
+## Auto-run (off by default)
+Checks names on a timer. Discord can see this and it can get the account limited or banned, so turning it on
+shows a warning you must accept. It stops by itself on a rate limit, after 3 errors in a row, or after the number
+of checks you pick.
 
 ## Install
 1. In Endcord open **Settings > Endcord > Plugins** and tap **+**.
-2. Paste `https://github.com/ashtreetown009/UASP/blob/main/README.md`
+2. Paste `https://raw.githubusercontent.com/Ashtreetown009/UASP/main/`
 3. Enable the plugin and reload Endcord.
-4. Type `/name-hunter` in any chat, or open the plugin's Settings.
 
 ## Notes
 - It uses Discord's own request module, so it never reads or sends your token.
-- There is intentionally no automatic loop. Checks are at least 4 seconds apart, and the plugin pauses itself if Discord rate limits you. Bulk username probing is what gets accounts flagged.
-- A free name can be taken by the time you claim it.
+- Checks are at least 4 seconds apart. Availability can change by the time you try to claim a name.
 - After editing `index.js`, update `hash` in `manifest.json`: `sha256sum index.js`
