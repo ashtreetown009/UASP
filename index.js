@@ -2,7 +2,7 @@
     "use strict";
 
     /*
-     * UASP: User Availability Search Plugin for Endcord (EXPERIMENTAL, v0.3.0)
+     * UASP: User Availability Search Plugin for Endcord (EXPERIMENTAL, v0.4.0)
      *
      * Searches usernames against Discord using Discord's own request module
      * (your token is never read or sent by this plugin).
@@ -11,7 +11,9 @@
      *   In order  every name of the lengths you pick (aaa, aab, ...)
      *   Random    the same names, each once, in random order (whf, 9gy, ...)
      *   Words     a word list plus your own words
-     * Progress is saved, so you can stop and continue later.
+     * Progress is saved, so you can stop and continue later. Names that came
+     * back taken (or rejected) go to an Unavailable list and are never checked
+     * again; found names are skipped too. Remove one with its x, or clear a list.
      *
      * Tap "Check" to check one name. Optional AUTO-RUN checks on a timer, but
      * Discord can see that and it can get the account limited or banned.
@@ -21,7 +23,7 @@
 
     var NAME = "User Search";
     var SHORT = "UASP";
-    var VERSION = "0.3.0";
+    var VERSION = "0.4.0";
 
     var vd = vendetta;
     var metro = vd.metro;
@@ -43,6 +45,7 @@
     var MIN_GAP_MS = 4000;      // minimum time between two checks, manual or auto
     var MAX_RESULTS = 40;
     var MAX_FOUND = 300;
+    var MAX_TAKEN = 50000;
     var LETTERS = "abcdefghijklmnopqrstuvwxyz";
     var DIGITS = "0123456789";
     var ALNUM = LETTERS + DIGITS;
@@ -70,9 +73,10 @@
 
     var ST = {
         mode: "order", current: "", busy: false, last: 0, blockedUntil: 0,
-        seen: {}, results: [], checked: 0,
+        seen: {}, results: [], checked: 0, skipped: 0, fromRetry: false,
     };
     var AUTO = { on: false, count: 0, errs: 0, timer: null, note: "" };
+    var FOUND = [], TAKEN = [], TSET = {}, FSET = {}, RETRY = [], flushTimer = null;
     var listeners = [];
     var unpatches = [];
 
@@ -123,9 +127,82 @@
         return out;
     }
 
-    function foundList() {
+    // Found and Unavailable lists live in memory (fast lookups) and are saved when they change
+    function lk(n) { return "_" + n; }
+    function known(n) { return !!TSET[lk(n)] || !!FSET[lk(n)]; }
+    function foundList() { return FOUND.slice(); }
+    function saveFound() { put("found", FOUND.slice()); }
+
+    function flushTaken() {
+        if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
+        put("taken", TAKEN.join(" "));
+    }
+
+    function scheduleFlush() {
+        if (!flushTimer) flushTimer = setTimeout(flushTaken, 3000);
+    }
+
+    function loadLists() {
         var f = store("found", []);
-        return Array.isArray(f) ? f.slice() : [];
+        FOUND = Array.isArray(f) ? f.filter(function (x) { return typeof x === "string"; }) : [];
+        FSET = {};
+        FOUND.forEach(function (n) { FSET[lk(n)] = 1; });
+        TAKEN = String(store("taken", "")).split(" ").filter(Boolean);
+        TSET = {};
+        TAKEN.forEach(function (n) { TSET[lk(n)] = 1; });
+    }
+
+    function addFound(n) {
+        if (FSET[lk(n)]) return;
+        FOUND.unshift(n);
+        FSET[lk(n)] = 1;
+        if (FOUND.length > MAX_FOUND) { var d = FOUND.pop(); delete FSET[lk(d)]; }
+        saveFound();
+    }
+
+    function addTaken(n) {
+        if (TSET[lk(n)]) return;
+        TAKEN.push(n);
+        TSET[lk(n)] = 1;
+        if (TAKEN.length > MAX_TAKEN) {
+            TAKEN.splice(0, TAKEN.length - MAX_TAKEN).forEach(function (d) { delete TSET[lk(d)]; });
+        }
+        scheduleFlush();
+    }
+
+    function removeFound(n) {
+        var i = FOUND.indexOf(n);
+        if (i === -1) return;
+        FOUND.splice(i, 1);
+        delete FSET[lk(n)];
+        saveFound();
+        changed();
+    }
+
+    // Removing a name from Unavailable lets it be checked again: it is queued as the next suggestion
+    function removeTaken(n) {
+        var i = TAKEN.lastIndexOf(n);
+        if (i === -1) return;
+        TAKEN.splice(i, 1);
+        delete TSET[lk(n)];
+        if (RETRY.indexOf(n) === -1 && ST.current !== n) RETRY.push(n);
+        flushTaken();
+        if (!ST.current && !AUTO.on) advance(); else changed();
+    }
+
+    function clearFound() {
+        FOUND = [];
+        FSET = {};
+        saveFound();
+        changed();
+    }
+
+    function clearTaken() {
+        TAKEN = [];
+        TSET = {};
+        RETRY = [];
+        flushTaken();
+        changed();
     }
 
     function subscribe(fn) {
@@ -228,14 +305,17 @@
     function nextSeqRandom() {
         var total = seqTotal(), lens = seqLens(), chars = CHARSETS[seqSet()], base = chars.length;
         var s = rndState(total);
-        for (var guard = 0; guard < 20000; guard++) {
+        for (var guard = 0; guard < 300000; guard++) {
             if (s.k >= total) { rndSave(s); return ""; }
             var g = (s.a * s.k + s.c) % total;
             s.k++;
             var li = 0;
             while (li < lens.length - 1 && g >= Math.pow(base, lens[li])) { g -= Math.pow(base, lens[li]); li++; }
             var name = nameAt(g, lens[li], chars);
-            if (valid(name)) { rndSave(s); return name; }
+            if (!valid(name)) continue;
+            if (known(name)) { ST.skipped++; continue; }
+            rndSave(s);
+            return name;
         }
         rndSave(s);
         return "";
@@ -244,13 +324,16 @@
     function nextSeq() {
         if (seqOrder() === "random") return nextSeqRandom();
         var p = seqPos(), lens = seqLens(), chars = CHARSETS[seqSet()];
-        for (var guard = 0; guard < 20000; guard++) {
+        for (var guard = 0; guard < 300000; guard++) {
             if (p.li >= lens.length) { seqSave(p); return ""; }
             var len = lens[p.li], total = Math.pow(chars.length, len);
             if (p.idx >= total) { p.li++; p.idx = 0; continue; }
             var name = nameAt(p.idx, len, chars);
             p.idx++;
-            if (valid(name)) { seqSave(p); return name; }
+            if (!valid(name)) continue;
+            if (known(name)) { ST.skipped++; continue; }
+            seqSave(p);
+            return name;
         }
         seqSave(p);
         return "";
@@ -273,18 +356,26 @@
 
     function candidateFor(mode) {
         if (isSeq(mode)) return nextSeq();
-        var pool = allWords().filter(function (w) { return !ST.seen[w]; });
+        var pool = allWords().filter(function (w) { return !ST.seen[w] && !known(w); });
         return pool.length ? pool[rnd(pool.length)] : "";
     }
 
     function advance() {
-        ST.current = candidateFor(ST.mode);
+        if (RETRY.length) { ST.current = RETRY.shift(); ST.fromRetry = true; }
+        else { ST.current = candidateFor(ST.mode); ST.fromRetry = false; }
         changed();
+    }
+
+    // Hand the unused suggestion back before the set or mode changes
+    function releaseCurrent() {
+        if (!ST.current) return;
+        if (ST.fromRetry) RETRY.unshift(ST.current);
+        else if (isSeq(ST.mode)) seqUnget();
     }
 
     function setMode(m) {
         if (m === ST.mode) return;
-        if (isSeq(ST.mode) && ST.current) seqUnget();
+        releaseCurrent();
         ST.mode = m;
         put("mode", m);
         advance();
@@ -299,18 +390,15 @@
     // Checking
     // ================================================================
 
-    function record(name, status, note) {
+    function record(name, status, note, remember) {
         ST.seen[name] = 1;
         ST.results.unshift({ name: name, status: status, note: note || "" });
         if (ST.results.length > MAX_RESULTS) ST.results.length = MAX_RESULTS;
         if (status === "available") {
-            var f = foundList();
-            if (f.indexOf(name) === -1) {
-                f.unshift(name);
-                if (f.length > MAX_FOUND) f.length = MAX_FOUND;
-                put("found", f);
-            }
+            addFound(name);
             toast(name + " looks available");
+        } else if (status === "taken" || (status === "invalid" && remember)) {
+            addTaken(name);
         }
     }
 
@@ -320,6 +408,7 @@
         var name = ST.current;
         if (!name) { toast("Nothing to check. Change the search first."); return Promise.resolve("none"); }
         if (!valid(name)) { record(name, "invalid", "not a valid username"); advance(); return Promise.resolve("invalid"); }
+        if (known(name)) { advance(); return Promise.resolve("skipped"); }
 
         var now = Date.now();
         if (now < ST.blockedUntil) {
@@ -360,7 +449,7 @@
                 outcome = "limited";
                 toast("Rate limited. Pausing for " + Math.ceil(secs) + "s.");
             } else if (e && e.status >= 400 && e.status < 500 && b && b.message) {
-                record(name, "invalid", b.message);
+                record(name, "invalid", b.message, true);
                 outcome = "invalid";
             } else {
                 record(name, "invalid", errText(e));
@@ -501,23 +590,25 @@
         var a = seqLens();
         var i = a.indexOf(l);
         if (i === -1) a.push(l); else if (a.length > 1) a.splice(i, 1);
-        if (isSeq(ST.mode) && ST.current) seqUnget();
+        releaseCurrent();
         put("seqLens", a.sort());
         if (isSeq(ST.mode)) advance(); else changed();
     }
 
     function setSeqSet(v) {
-        if (isSeq(ST.mode) && ST.current) seqUnget();
+        releaseCurrent();
         put("seqSet", v);
         if (isSeq(ST.mode)) advance(); else changed();
     }
 
     function restartSet() {
-        var key = seqOrder() === "random" ? "seqRnd" : "seqPos";
-        var m = store(key, {}), copy = {};
+        releaseCurrent();
+        var storeKey = seqOrder() === "random" ? "seqRnd" : "seqPos";
+        var m = store(storeKey, {}), copy = {};
         Object.keys(m || {}).forEach(function (k) { if (k !== seqCfg()) copy[k] = m[k]; });
-        put(key, copy);
+        put(storeKey, copy);
         ST.current = "";
+        ST.fromRetry = false;
         advance();
     }
 
@@ -544,7 +635,8 @@
             h(Text, { style: { color: C.faint, fontSize: 11, marginTop: 4 } },
                 (ST.mode === "random" ? "Random order, each name once. " : "") +
                 "At one check every " + gap + "s the rest would take about " + fmtDur(left * gap) + ". Almost all short names are already taken, so expect very few hits."),
-            h(Btn, { label: "Restart this set from the beginning", kind: "ghost", style: { marginTop: 10 }, onPress: restartSet }));
+            ST.skipped ? h(Text, { style: { color: C.faint, fontSize: 11, marginTop: 4 } }, "Skipped " + fmt(ST.skipped) + " names that are already in your lists.") : null,
+            h(Btn, { label: "Restart this set", kind: "ghost", style: { marginTop: 10 }, onPress: restartSet }));
     }
 
     function WordOptions() {
@@ -559,6 +651,39 @@
             }),
             h(Text, { style: { color: C.faint, fontSize: 11, marginTop: 6 } },
                 allWords().length + " words (" + mine + " yours). Allowed: a-z, 0-9, _ and . (2 to 32 characters)."));
+    }
+
+    function NameList(p) {
+        var st = React.useState(30);
+        var names = p.names;
+        return h(View, null,
+            names.length === 0 ? h(Text, { style: { color: C.muted } }, p.empty)
+                : h(View, null,
+                    names.slice(0, st[0]).map(function (n) {
+                        return h(View, { key: n, style: { flexDirection: "row", alignItems: "center", paddingVertical: 2 } },
+                            h(Pressable, { style: { flex: 1, paddingVertical: 5 }, onPress: p.onTap ? function () { p.onTap(n); } : null },
+                                h(Text, { style: { color: C.text, fontSize: 15, fontWeight: "600" } }, n)),
+                            h(Pressable, { onPress: function () { p.onRemove(n); }, hitSlop: 10, style: { paddingHorizontal: 14, paddingVertical: 4 } },
+                                h(Text, { style: { color: C.red, fontSize: 18, fontWeight: "800" } }, "x")));
+                    }),
+                    names.length > st[0] ? h(Btn, { label: "Show more", kind: "ghost", style: { marginTop: 8 }, onPress: function () { st[1](st[0] + 30); } }) : null,
+                    h(View, { style: { flexDirection: "row", marginTop: 10 } },
+                        h(Btn, { label: "Copy all", style: { flex: 1, marginRight: 8 }, onPress: p.onCopy }),
+                        h(Btn, { label: "Clear list", kind: "danger", style: { flex: 1 }, onPress: p.onClear }))));
+    }
+
+    function copyNames(list) {
+        try { common.clipboard.setString(list.join("\n")); toast("Copied " + list.length + " names"); } catch (e) { toast("Copy failed"); }
+    }
+
+    function confirmClear(title, count, fn) {
+        try {
+            vd.ui.alerts.showConfirmationAlert({
+                title: title, content: "This removes all " + fmt(count) + " names from the list.",
+                confirmText: "Clear list", confirmColor: "red", cancelText: "Cancel",
+                onConfirm: fn,
+            });
+        } catch (e) { toast("Could not open the confirmation: " + errText(e)); }
     }
 
     function AutoCard() {
@@ -587,6 +712,7 @@
         useUpdates();
         var api = restApi();
         var found = foundList();
+        var recentTaken = TAKEN.slice(-300).reverse();
         var blocked = Date.now() < ST.blockedUntil;
         if (!ST.current && !AUTO.on) ST.current = candidateFor(ST.mode);
 
@@ -623,24 +749,25 @@
 
             h(Card, null,
                 h(Label, null, "Found (" + found.length + ")"),
-                found.length === 0 ? h(Text, { style: { color: C.muted } }, "Names that come back available are saved here.")
-                    : h(View, null,
-                        h(Text, { style: { color: C.text, lineHeight: 22 } }, found.slice(0, 40).join("   ")),
-                        h(View, { style: { flexDirection: "row", marginTop: 10 } },
-                            h(Btn, {
-                                label: "Copy all", style: { flex: 1 },
-                                onPress: function () { try { common.clipboard.setString(found.join("\n")); toast("Copied " + found.length + " names"); } catch (e) { toast("Copy failed"); } },
-                            }),
-                            h(Btn, {
-                                label: "Clear", kind: "danger", style: { flex: 1, marginLeft: 8 },
-                                onPress: function () {
-                                    vd.ui.alerts.showConfirmationAlert({
-                                        title: "Clear found names?", content: "This removes all " + found.length + " saved names.",
-                                        confirmText: "Clear", confirmColor: "red", cancelText: "Cancel",
-                                        onConfirm: function () { put("found", []); changed(); },
-                                    });
-                                },
-                            })))),
+                h(NameList, {
+                    names: found, empty: "Names that come back available are saved here. Tap a name to copy it.",
+                    onTap: function (n) { try { common.clipboard.setString(n); toast("Copied " + n); } catch (e) { toast("Copy failed"); } },
+                    onRemove: removeFound,
+                    onCopy: function () { copyNames(found); },
+                    onClear: function () { confirmClear("Clear found names?", found.length, clearFound); },
+                })),
+
+            h(Card, null,
+                h(Label, null, "Unavailable (" + fmt(TAKEN.length) + ")"),
+                h(Text, { style: { color: C.faint, fontSize: 11, marginBottom: 8 } },
+                    "Taken or rejected names. They are skipped, so they are never checked again. Remove a name with x to check it again" +
+                    (TAKEN.length > 300 ? " (showing the latest 300)." : ".")),
+                h(NameList, {
+                    names: recentTaken, empty: "Names that come back taken are saved here.",
+                    onRemove: removeTaken,
+                    onCopy: function () { copyNames(TAKEN.slice().reverse()); },
+                    onClear: function () { confirmClear("Clear unavailable names?", TAKEN.length, clearTaken); },
+                })),
 
             h(Card, null,
                 h(Label, null, "Status"),
@@ -690,11 +817,13 @@
                     log.warn(SHORT + ": slash command /" + cmd + " failed", e);
                 }
             });
+            loadLists();
             ST.mode = savedMode();
             advance();
         },
 
         onUnload: function () {
+            flushTaken();
             autoStop("");
             unpatches.splice(0).forEach(function (u) { try { u(); } catch (e) { } });
             listeners.length = 0;
