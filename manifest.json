@@ -3,7 +3,7 @@
   "description": "User Availability Search Plugin. Search usernames on Discord in order, in random order, or from a word list. Use /us or /user-search. Experimental.",
   "authors": [
     {
-      "name": "YourName",
+      "name": "Azazel/ashtreetown",
       "id": "0"
     }
   ],
