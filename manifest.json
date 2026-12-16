@@ -1,12 +1,12 @@
 {
-  "name": "Name Hunter",
-  "description": "Suggests short or cool usernames (3 letters, 3 chars, word list, your own list, or every 2-4 character combo) and checks them against Discord. Tap Check, or opt in to auto-run. Experimental.",
+  "name": "UASP",
+  "description": "User Availability Search Plugin. Search usernames on Discord in order, in random order, or from a word list. Use /us or /user-search. Experimental.",
   "authors": [
     {
-      "name": "Azazel/ashtreetown",
+      "name": "YourName",
       "id": "0"
     }
   ],
   "main": "index.js",
-  "hash": "2088a413419ae810471b6b6eb65698b34a677e8ac045559ba8eb5303f59568f9"
+  "hash": "4b3fdddc9e105a12433b3e0a6dd904280b84aa8fee5546b48e7be225f4b6f88b"
 }
